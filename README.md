@@ -1,6 +1,6 @@
 # 🐯 Macan Media Player
 
-![Version](https://img.shields.io/badge/version-11.8.2-E8FF00?style=flat-square)
+![Version](https://img.shields.io/badge/version-11.9.0-E8FF00?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue?style=flat-square)
 ![Rust](https://img.shields.io/badge/native%20engine-Rust-orange?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
@@ -12,6 +12,8 @@ A sleek, fullscreen desktop media player built with Python, pywebview and a nati
 
 ## Screenshot
 
+<img width="1365" height="767" alt="Screenshot 2026-12-07 162043" src="https://github.com/user-attachments/assets/1a5d0b13-2f54-4029-916f-70c4427ac952" />
+<img width="1365" height="767" alt="Screenshot 2026-12-07 162053" src="https://github.com/user-attachments/assets/17d26519-f307-44a3-87ee-e7bdc65a255c" />
 <img width="1365" height="767" alt="Screenshot 2026-09-07 111707" src="https://github.com/user-attachments/assets/48113ec7-4f3c-4d35-97d7-8594087714d5" />
 <img width="1365" height="767" alt="Screenshot 2026-09-15 113806" src="https://github.com/user-attachments/assets/74d10826-5383-4273-98a7-8ef718a3b677" />
 <img width="1365" height="767" alt="Screenshot 2026-02-23 211708" src="https://github.com/user-attachments/assets/db0b4eab-4069-4d8d-9ab3-bf1f1a2e58e8" />
