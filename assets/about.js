@@ -15,8 +15,8 @@
 
   // ── App metadata ────────────────────────────────────────────
   // Increment APP_VERSION with each release.
-  const APP_VERSION   = '11.8.2';
-  const APP_BUILD     = 'build.2026.11';
+  const APP_VERSION   = '11.9.0';
+  const APP_BUILD     = 'build.2026.12';
   const REPO_URL      = 'https://github.com/danx123/macan-media-player';
   const VERSION_JSON  = 'https://raw.githubusercontent.com/danx123/macan-media-player/main/version.json';
 
@@ -179,5 +179,15 @@
   if (btnCheck) {
     btnCheck.addEventListener('click', checkForUpdate);
   }
+
+  // Expose shared metadata & actions for landing.js
+  window.MacanAbout = {
+    version:        APP_VERSION,
+    build:          APP_BUILD,
+    repoUrl:        REPO_URL,
+    open:           openAbout,
+    close:          closeAbout,
+    checkForUpdate: checkForUpdate,
+  };
 
 })();
