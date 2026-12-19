@@ -1993,12 +1993,22 @@ async function fetchLyrics(track, forceRefetch = false) {
 // This is important for restored sessions where audio may start before the user
 // explicitly clicks Play.
 function _initAudioCtxOnGesture() {
-  // Resume suspended context on first gesture (browser autoplay policy)
-  if (audioContext && audioContext.state === 'suspended') {
-    audioContext.resume().catch(() => {});
+  // Resume suspended context on first gesture (browser autoplay policy).
+  // Only unregister once audioContext actually exists and is running —
+  // clicking on the landing page before AudioContext is created used to
+  // remove this listener too early, leaving a later-created context suspended.
+  if (!audioContext) return;
+  if (audioContext.state === 'suspended') {
+    audioContext.resume().then(() => {
+      if (audioContext && audioContext.state === 'running') {
+        document.removeEventListener('click',   _initAudioCtxOnGesture);
+        document.removeEventListener('keydown', _initAudioCtxOnGesture);
+      }
+    }).catch(() => {});
+  } else if (audioContext.state === 'running') {
+    document.removeEventListener('click',   _initAudioCtxOnGesture);
+    document.removeEventListener('keydown', _initAudioCtxOnGesture);
   }
-  document.removeEventListener('click',   _initAudioCtxOnGesture);
-  document.removeEventListener('keydown', _initAudioCtxOnGesture);
 }
 document.addEventListener('click',   _initAudioCtxOnGesture);
 document.addEventListener('keydown', _initAudioCtxOnGesture);
@@ -2138,8 +2148,8 @@ async function _doStateRestore() {
 
     // ── 2. Restore settings ─────────────────────────────────
     if (state && typeof state === 'object') {
-      if (state.volume !== undefined) {
-        S.volume = state.volume;
+      if (typeof state.volume === 'number' && Number.isFinite(state.volume)) {
+        S.volume = Math.max(0, Math.min(100, state.volume));
         audio.volume = video.volume = S.volume / 100;
         updateVolumeUI(S.volume);
         syncVcVolume(S.volume);
@@ -3620,6 +3630,9 @@ async function loadTrack(index, autoplay = true) {
     videoLayer.classList.add('active');
     $('main-layout').style.display = 'none';
     $('vc-title-text').textContent = track.name.toUpperCase();
+    // Ensure main video isn't left muted from a previous MiniPlayer session
+    video.muted = S.isMuted;
+    video.volume = Math.max(0, Math.min(1, S.volume / 100));
     video.src = srcUrl; video.load();
     if (autoplay) doPlay(video);
     _loadSubtitle(track.path || '');
@@ -3630,6 +3643,8 @@ async function loadTrack(index, autoplay = true) {
     // Ensure AudioContext + analyser chain is wired before src is set.
     // Safe to call multiple times — initAudioContext() is idempotent.
     initAudioContext();
+    audio.muted = S.isMuted;
+    audio.volume = Math.max(0, Math.min(1, S.volume / 100));
     audio.src = srcUrl; audio.load();
     if (autoplay) doPlay(audio);
   }
@@ -3876,9 +3891,19 @@ function doPlay(player) {
   if (playPromise !== undefined) {
     playPromise.then(() => {
       setStatus(`PLAYING — ${S.playlist[S.currentIndex]?.name || ''}`);
-      // Fade in after playback starts
-      if (S.fadeEnabled && S._fadeGain && audioContext && !player.isVideo) {
-        doFadeIn();
+      // Ensure AudioContext is running and fade gain is never stuck at 0.0001
+      if (audioContext && audioContext.state === 'suspended') {
+        audioContext.resume().catch(() => {});
+      }
+      if (S._fadeGain && audioContext && !player.isVideo) {
+        if (S.fadeEnabled) {
+          doFadeIn();
+        } else {
+          const now = audioContext.currentTime;
+          S._fadeGain.gain.cancelScheduledValues(now);
+          S._fadeGain.gain.setValueAtTime(1.0, now);
+          _gainState = 'full';
+        }
       }
       // FIX: Re-push SMTC metadata + playing state AFTER play() resolves.
       // updateTrackInfo() fires before play() so mediaSession.playbackState
@@ -3924,6 +3949,10 @@ function doPlay(player) {
 let _gainState = 'full';
 
 function doFadeIn() {
+  if (S._fadeTimer) {
+    clearTimeout(S._fadeTimer);
+    S._fadeTimer = null;
+  }
   if (!S._fadeGain || !audioContext) return;
   const now = audioContext.currentTime;
   S._fadeGain.gain.cancelScheduledValues(now);
@@ -3943,6 +3972,10 @@ function doFadeIn() {
 function doFadeOut(callback, reason = 'switch') {
   // reason: 'switch' = track change (next doFadeIn should ramp)
   //         'pause'  = user pause  (next doFadeIn should be immediate)
+  if (S._fadeTimer) {
+    clearTimeout(S._fadeTimer);
+    S._fadeTimer = null;
+  }
   if (!S._fadeGain || !audioContext) {
     _gainState = reason === 'pause' ? 'paused' : 'silent';
     if (callback) callback();
@@ -3953,7 +3986,8 @@ function doFadeOut(callback, reason = 'switch') {
   S._fadeGain.gain.cancelScheduledValues(now);
   S._fadeGain.gain.setValueAtTime(S._fadeGain.gain.value || 1.0, now);
   S._fadeGain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-  setTimeout(() => {
+  S._fadeTimer = setTimeout(() => {
+    S._fadeTimer = null;
     _gainState = reason === 'pause' ? 'paused' : 'silent';
     if (callback) callback();
   }, S.fadeDuration + 50);
@@ -4486,9 +4520,18 @@ async function persistAppState() {
 }
 
 function setVolume(val) {
-  S.volume = parseInt(val);
+  const parsed = parseInt(val, 10);
+  S.volume = Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : 80;
   audio.volume = video.volume = S.volume / 100;
-  if (S.volume > 0) S.isMuted = false;
+  if (S.volume > 0) {
+    S.isMuted = false;
+    audio.muted = false;
+    if (!MiniPlayer.isActive()) video.muted = false;
+    $('vol-icon-on').style.display  = 'block';
+    $('vol-icon-off').style.display = 'none';
+    $('vc-vol-on').style.display    = 'block';
+    $('vc-vol-off').style.display   = 'none';
+  }
   updateVolumeUI(S.volume);
   syncVcVolume(S.volume);
   scheduleStateSave();
