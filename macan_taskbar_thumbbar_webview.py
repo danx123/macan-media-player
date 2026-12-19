@@ -339,6 +339,10 @@ if IS_WINDOWS and TASKBAR_THUMBBAR_ENABLED:
     _u32.IsIconic.restype = wintypes.BOOL
     _u32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     _u32.GetClientRect.restype = wintypes.BOOL
+    _u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    _u32.FindWindowW.restype = wintypes.HWND
+    _u32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+    _u32.RegisterWindowMessageW.restype = wintypes.UINT
 
     _g32.CreateDIBSection.argtypes = [
         wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
@@ -578,7 +582,7 @@ if IS_WINDOWS and TASKBAR_THUMBBAR_ENABLED:
 
     def _find_hwnd_by_title(title, retries=15, delay=0.2):
         for _ in range(retries):
-            hwnd = user32.FindWindowW(None, title)
+            hwnd = _u32.FindWindowW(None, title)
             if hwnd:
                 return hwnd
             time.sleep(delay)
@@ -789,7 +793,7 @@ if IS_WINDOWS and TASKBAR_THUMBBAR_ENABLED:
                 self._icons["next"] = _rgba_bgra_to_hicon(
                     _draw_icon_rgba("next", self._icon_size, self._icon_rgb), self._icon_size)
 
-                self._wm_taskbar_created = user32.RegisterWindowMessageW("TaskbarButtonCreated")
+                self._wm_taskbar_created = _u32.RegisterWindowMessageW("TaskbarButtonCreated")
 
                 # Pasang message filter di try/except TERPISAH dari proses
                 # add-buttons di bawah: kalau IMessageFilter/pythonnet gagal
