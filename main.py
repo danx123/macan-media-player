@@ -224,8 +224,41 @@ if sys.platform == 'win32':
 class _MediaRequestHandler(http.server.BaseHTTPRequestHandler):
     registry: dict = {}  # token -> Path
 
+    _MIME_FALLBACK = {
+        '.m4a':  'audio/mp4',
+        '.mp4':  'video/mp4',
+        '.mp3':  'audio/mpeg',
+        '.flac': 'audio/flac',
+        '.ogg':  'audio/ogg',
+        '.oga':  'audio/ogg',
+        '.opus': 'audio/opus',
+        '.wav':  'audio/wav',
+        '.aac':  'audio/aac',
+        '.webm': 'video/webm',
+        '.mkv':  'video/x-matroska',
+        '.avi':  'video/x-msvideo',
+        '.mov':  'video/quicktime',
+        '.wmv':  'video/x-ms-wmv',
+        '.srt':  'text/plain; charset=utf-8',
+        '.vtt':  'text/vtt; charset=utf-8',
+    }
+
     def log_message(self, fmt, *args):
         pass  # suppress request logs
+
+    def _guess_mime(self, fp: Path) -> str:
+        ext = fp.suffix.lower()
+        if ext in self._MIME_FALLBACK:
+            return self._MIME_FALLBACK[ext]
+        mime, _ = mimetypes.guess_type(str(fp))
+        return mime or 'application/octet-stream'
+
+    def _send_cors_headers(self):
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Range, Content-Type')
+        self.send_header('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges')
+        self.send_header('Access-Control-Allow-Private-Network', 'true')
 
     def _resolve(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -252,40 +285,58 @@ class _MediaRequestHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.flush()  # make sure headers are out before raw socket writes
         self.connection.sendfile(f, offset=offset, count=count)
 
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._send_cors_headers()
+        self.send_header('Access-Control-Max-Age', '86400')
+        self.end_headers()
+
     def do_HEAD(self):
         fp = self._resolve()
         if not fp or not fp.exists():
             self.send_error(404); return
-        mime, _ = mimetypes.guess_type(str(fp))
         self.send_response(200)
-        self.send_header('Content-Type', mime or 'application/octet-stream')
+        self.send_header('Content-Type', self._guess_mime(fp))
         self.send_header('Content-Length', str(fp.stat().st_size))
         self.send_header('Accept-Ranges', 'bytes')
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._send_cors_headers()
         self.end_headers()
 
     def do_GET(self):
         fp = self._resolve()
         if not fp or not fp.exists():
             self.send_error(404); return
-        mime, _ = mimetypes.guess_type(str(fp))
-        mime = mime or 'application/octet-stream'
+        mime = self._guess_mime(fp)
         file_size = fp.stat().st_size
         range_header = self.headers.get('Range')
         try:
-            if range_header:
-                range_val = range_header.strip().replace('bytes=', '')
-                start_str, end_str = range_val.split('-')
-                start = int(start_str) if start_str else 0
-                end   = int(end_str)   if end_str   else file_size - 1
-                end   = min(end, file_size - 1)
+            if range_header and range_header.strip().lower().startswith('bytes='):
+                range_spec = range_header.strip()[6:].split(',', 1)[0].strip()
+                if '-' not in range_spec:
+                    self.send_error(416); return
+                start_str, end_str = range_spec.split('-', 1)
+                if start_str == '':
+                    # Suffix range: bytes=-N (last N bytes)
+                    suffix = int(end_str)
+                    start = max(0, file_size - suffix)
+                    end = file_size - 1
+                else:
+                    start = int(start_str)
+                    end = int(end_str) if end_str else file_size - 1
+                end = min(end, file_size - 1)
+                if start < 0 or start > end or start >= file_size:
+                    self.send_response(416)
+                    self.send_header('Content-Range', f'bytes */{file_size}')
+                    self._send_cors_headers()
+                    self.end_headers()
+                    return
                 length = end - start + 1
                 self.send_response(206)
                 self.send_header('Content-Type', mime)
                 self.send_header('Content-Range', f'bytes {start}-{end}/{file_size}')
                 self.send_header('Content-Length', str(length))
                 self.send_header('Accept-Ranges', 'bytes')
-                self.send_header('Access-Control-Allow-Origin', '*')
+                self._send_cors_headers()
                 self.end_headers()
                 with open(fp, 'rb') as f:
                     self._zero_copy_send(f, offset=start, count=length)
@@ -294,12 +345,14 @@ class _MediaRequestHandler(http.server.BaseHTTPRequestHandler):
                 self.send_header('Content-Type', mime)
                 self.send_header('Content-Length', str(file_size))
                 self.send_header('Accept-Ranges', 'bytes')
-                self.send_header('Access-Control-Allow-Origin', '*')
+                self._send_cors_headers()
                 self.end_headers()
                 with open(fp, 'rb') as f:
                     self._zero_copy_send(f, offset=0)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass  # client disconnected mid-stream (normal during seeks/track changes on Windows)
+        except Exception as e:
+            print(f"[MediaServer] Error serving {fp.name}: {e}")
 
 
 class _SilentTCPServer(socketserver.ThreadingTCPServer):
