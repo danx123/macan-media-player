@@ -78,10 +78,10 @@ PLACEHOLDER_FG    = (142, 142, 150, 255)
 
 DEFAULT_DURATION_MS = 4200
 
-# Resolved SHAppBarData function pointer (see note near its lookup below).
+# Resolved SHAppBarMessage function pointer (see note near its lookup below).
 # Declared here (not just inside the `if _IS_WINDOWS:` block) so code that
 # references it at module scope never hits a NameError on non-Windows.
-_sh_app_bar_data = None
+_sh_app_bar_message = None
 
 
 # ─── Win32 plumbing (Windows only) ──────────────────────────────────────
@@ -124,6 +124,7 @@ if _IS_WINDOWS:
     WM_BUBBLE_SHUTDOWN = WM_APP + 2
     SM_CXSCREEN        = 0
     SM_CYSCREEN        = 1
+    SPI_GETWORKAREA    = 0x0030
     ABM_GETTASKBARPOS  = 5
     ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM = 0, 1, 2, 3
     DIB_RGB_COLORS     = 0
@@ -176,7 +177,7 @@ if _IS_WINDOWS:
         ]
 
     WNDPROC = ctypes.WINFUNCTYPE(
-        ctypes.c_long, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM
+        ctypes.c_ssize_t, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM
     )
 
     # ── argtypes / restypes (mandatory for correct 64-bit handle marshalling) ──
@@ -193,14 +194,14 @@ if _IS_WINDOWS:
         wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
     ]
 
-    user32.DefWindowProcW.restype  = ctypes.c_long
+    user32.DefWindowProcW.restype  = ctypes.c_ssize_t
     user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 
     user32.GetMessageW.restype  = ctypes.c_int
     user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
 
     user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
-    user32.DispatchMessageW.restype  = ctypes.c_long
+    user32.DispatchMessageW.restype  = ctypes.c_ssize_t
     user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
 
     user32.PostMessageW.restype  = wintypes.BOOL
@@ -246,23 +247,21 @@ if _IS_WINDOWS:
     user32.GetSystemMetrics.restype  = ctypes.c_int
     user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 
-    # SHAppBarData: on some shell32.dll builds (varies by Windows version)
-    # this is exported only by ordinal 92, not by name — a by-name lookup
-    # via ctypes.windll.shell32.SHAppBarData then raises AttributeError at
-    # import time and takes the whole app down with it. Try by name first,
-    # fall back to the ordinal, and if neither resolves, leave it as None —
-    # _compute_position() checks for that and falls back to a fixed
-    # screen-corner position instead of crashing.
+    user32.SystemParametersInfoW.restype  = wintypes.BOOL
+    user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+
+    # SHAppBarMessage: Win32 shell API for querying the taskbar edge & rect
+    # via ABM_GETTASKBARPOS. (Previously had a typo "SHAppBarData" with a
+    # fallback to shell32 ordinal 92 — which is actually PathGetShortPathW —
+    # causing an access violation reading 0x5 when ABM_GETTASKBARPOS=5 was
+    # passed as a pointer.)
     try:
-        _sh_app_bar_data = shell32.SHAppBarData
+        _sh_app_bar_message = shell32.SHAppBarMessage
     except (AttributeError, OSError):
-        try:
-            _sh_app_bar_data = shell32[92]
-        except (AttributeError, OSError):
-            _sh_app_bar_data = None
-    if _sh_app_bar_data is not None:
-        _sh_app_bar_data.restype  = ctypes.c_size_t
-        _sh_app_bar_data.argtypes = [wintypes.DWORD, ctypes.POINTER(APPBARDATA)]
+        _sh_app_bar_message = None
+    if _sh_app_bar_message is not None:
+        _sh_app_bar_message.restype  = ctypes.c_size_t
+        _sh_app_bar_message.argtypes = [wintypes.DWORD, ctypes.POINTER(APPBARDATA)]
 
     gdi32.CreateCompatibleDC.restype  = wintypes.HDC
     gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
@@ -846,17 +845,18 @@ class NowPlayingBubble:
         if cached is None:
             try:
                 taskbar_hwnd = user32.FindWindowW('Shell_TrayWnd', None)
-                if taskbar_hwnd and _sh_app_bar_data is not None:
+                if taskbar_hwnd and _sh_app_bar_message is not None:
                     abd = APPBARDATA()
                     abd.cbSize = ctypes.sizeof(APPBARDATA)
                     abd.hWnd   = taskbar_hwnd
-                    _sh_app_bar_data(ABM_GETTASKBARPOS, ctypes.byref(abd))
-                    # Copy uEdge/rc out of the transient APPBARDATA into a
-                    # plain tuple so the cache doesn't hold a reference into
-                    # a ctypes struct that's about to go out of scope.
+                    ok = _sh_app_bar_message(ABM_GETTASKBARPOS, ctypes.byref(abd))
                     rc = abd.rc
-                    cached = (abd.uEdge, (rc.left, rc.top, rc.right, rc.bottom))
-                    self._taskbar_cache = cached
+                    if ok and rc.right > rc.left and rc.bottom > rc.top:
+                        # Copy uEdge/rc out of the transient APPBARDATA into a
+                        # plain tuple so the cache doesn't hold a reference into
+                        # a ctypes struct that's about to go out of scope.
+                        cached = (abd.uEdge, (rc.left, rc.top, rc.right, rc.bottom))
+                        self._taskbar_cache = cached
             except Exception as e:
                 print(f'[NowPlayingBubble] Taskbar position lookup failed: {e}')
 
@@ -877,11 +877,19 @@ class NowPlayingBubble:
                 y = bottom - h - MARGIN_FROM_SIDE
             return int(x), int(y)
 
-        # Fallback: bottom-right of the primary monitor.
-        # trade-off: only used if SHAppBarData couldn't be resolved at all,
-        # or the per-call lookup above failed (e.g. taskbar hidden/unusual
-        # shell); doesn't know the real taskbar height in that case, so it
-        # estimates one instead of reading it.
+        # Fallback 1: primary monitor work area (excludes taskbar accurately).
+        try:
+            work_rc = wintypes.RECT()
+            if user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(work_rc), 0):
+                if work_rc.right > work_rc.left and work_rc.bottom > work_rc.top:
+                    return (
+                        int(work_rc.right - w - MARGIN_FROM_SIDE),
+                        int(work_rc.bottom - h - MARGIN_FROM_TASKBAR),
+                    )
+        except Exception:
+            pass
+
+        # Fallback 2: bottom-right of the primary monitor.
         screen_w = user32.GetSystemMetrics(SM_CXSCREEN)
         screen_h = user32.GetSystemMetrics(SM_CYSCREEN)
         return screen_w - w - MARGIN_FROM_SIDE, screen_h - h - 56
