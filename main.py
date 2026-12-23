@@ -435,6 +435,9 @@ _media_server = _MediaServer()
 # decodes; everything else just queues instead of piling more OS threads on
 # top of an already-saturated CPU.
 _VIDEO_THUMB_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix='VidThumb')
+# Dedicated bounded pool for Video Gallery card thumbnails (320×180) so gallery
+# thumbnail extraction never blocks the UI or starves the playlist thumbnailer.
+_GALLERY_THUMB_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix='VgThumb')
 
 
 # ─── ALBUM ART CACHE ──────────────────────────────────────────────────────────
@@ -622,6 +625,148 @@ class VideoThumbCache:
             conn.close()
         except Exception as e:
             print(f"[VideoThumbCache] Clear error: {e}")
+
+
+# ─── VIDEO GALLERY THUMBNAIL DISK CACHE ──────────────────────────────────────
+# Dedicated 16:9 (320×180) thumbnail + metadata cache for the Video Gallery
+# module. Stored separately from playlist thumbnails so gallery cards render
+# sharp previews and also cache extracted width/height/duration in SQLite.
+class VideoGalleryThumbCache:
+    """Persistent on-disk cache for Video Gallery thumbnails and basic video metadata."""
+
+    def __init__(self, app_data_dir):
+        self.cache_dir = os.path.join(app_data_dir, "VideoGalleryThumbCache")
+        os.makedirs(self.cache_dir, exist_ok=True)
+        self.db_path = os.path.join(self.cache_dir, "vg_thumb_cache.db")
+        self._init_db()
+
+    def _init_db(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA cache_size = -2048")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute('''CREATE TABLE IF NOT EXISTS vg_thumbs (
+            path_hash  TEXT PRIMARY KEY,
+            path       TEXT,
+            mtime      REAL,
+            size       INTEGER,
+            local_path TEXT,
+            width      INTEGER DEFAULT 0,
+            height     INTEGER DEFAULT 0,
+            duration   INTEGER DEFAULT 0
+        )''')
+        conn.commit()
+        conn.close()
+
+    def _hash(self, path):
+        return hashlib.md5(path.encode('utf-8')).hexdigest()
+
+    def get_cached(self, path):
+        """Return {'thumb': data_uri, 'width': w, 'height': h, 'duration': d} or None."""
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        h = self._hash(path)
+        conn = sqlite3.connect(self.db_path)
+        row = conn.execute(
+            "SELECT mtime, size, local_path, width, height, duration "
+            "FROM vg_thumbs WHERE path_hash=?", (h,)
+        ).fetchone()
+        conn.close()
+        if not row:
+            return None
+        mtime, size, local_path, width, height, duration = row
+        if abs(mtime - st.st_mtime) > 1 or size != st.st_size:
+            return None
+        try:
+            with open(local_path, 'rb') as f:
+                data = f.read()
+            return {
+                'thumb':    f"data:image/jpeg;base64,{base64.b64encode(data).decode('utf-8')}",
+                'width':    int(width or 0),
+                'height':   int(height or 0),
+                'duration': int(duration or 0),
+            }
+        except OSError:
+            return None
+
+    def get_meta_batch(self, paths):
+        """Fast SQLite-only batch lookup for cached width/height/duration (no JPEG reads)."""
+        if not paths:
+            return {}
+        hash_map = {self._hash(p): p for p in paths}
+        out = {}
+        try:
+            conn = sqlite3.connect(self.db_path)
+            hashes = list(hash_map.keys())
+            # SQLite parameter limit safety: chunk by 400
+            for i in range(0, len(hashes), 400):
+                chunk = hashes[i:i + 400]
+                placeholders = ','.join('?' * len(chunk))
+                rows = conn.execute(
+                    f"SELECT path_hash, mtime, size, width, height, duration "
+                    f"FROM vg_thumbs WHERE path_hash IN ({placeholders})",
+                    chunk
+                ).fetchall()
+                for ph, mtime, size, w, h, dur in rows:
+                    out[hash_map[ph]] = {
+                        'mtime': mtime, 'size': size,
+                        'width': int(w or 0), 'height': int(h or 0),
+                        'duration': int(dur or 0),
+                    }
+            conn.close()
+        except Exception as e:
+            print(f"[VideoGalleryThumbCache] get_meta_batch error: {e}")
+        return out
+
+    def save(self, path, jpeg_bytes, width=0, height=0, duration=0):
+        h = self._hash(path)
+        local_path = os.path.join(self.cache_dir, f"{h}.jpg")
+        try:
+            with open(local_path, 'wb') as f:
+                f.write(jpeg_bytes)
+            st = os.stat(path)
+            conn = sqlite3.connect(self.db_path)
+            conn.execute(
+                "INSERT OR REPLACE INTO vg_thumbs "
+                "(path_hash,path,mtime,size,local_path,width,height,duration) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (h, path, st.st_mtime, st.st_size, local_path,
+                 int(width or 0), int(height or 0), int(duration or 0))
+            )
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[VideoGalleryThumbCache] Save error: {e}")
+
+    def invalidate(self, path):
+        h = self._hash(path)
+        local_path = os.path.join(self.cache_dir, f"{h}.jpg")
+        try:
+            if os.path.exists(local_path):
+                os.remove(local_path)
+            conn = sqlite3.connect(self.db_path)
+            conn.execute("DELETE FROM vg_thumbs WHERE path_hash=?", (h,))
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[VideoGalleryThumbCache] Invalidate error: {e}")
+
+    def clear(self):
+        try:
+            for fname in os.listdir(self.cache_dir):
+                if fname.endswith('.jpg'):
+                    try:
+                        os.remove(os.path.join(self.cache_dir, fname))
+                    except OSError:
+                        pass
+            conn = sqlite3.connect(self.db_path)
+            conn.execute("DELETE FROM vg_thumbs")
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[VideoGalleryThumbCache] Clear error: {e}")
 
 
 # ─── LYRIC CACHE ──────────────────────────────────────────────────────────────
@@ -917,6 +1062,11 @@ class MacanMediaAPI:
         self._art_cache   = AlbumArtCache(app_data)
         self._lyric_cache = LyricCache(app_data)
         self._video_thumb_disk_cache = VideoThumbCache(app_data)
+        self._vg_thumb_cache    = VideoGalleryThumbCache(app_data)
+        self._vg_thumb_mem      = OrderedDict()  # LRU cache path -> dict (max 300)
+        self._vg_thumb_mem_lock = threading.Lock()
+        self._vg_thumb_pending  = set()
+        self._vg_thumb_gen      = 0              # bumped to cancel stale queued decodes
 
         # ── "Now Playing" notification bubble (floats above the system
         #    tray). Windows-only; no-op elsewhere — safe to always construct.
@@ -1410,17 +1560,19 @@ class MacanMediaAPI:
         """Return sizes of all cache locations as a dict with human-readable strings."""
         app_data    = self._get_app_data()
         wv2_path    = self._get_webview_storage_path()
-        art_path    = os.path.join(app_data, 'AlbumArtCache')
-        lyrics_db   = os.path.join(app_data, 'lyrics.db')
-        vthumb_path = os.path.join(app_data, 'VideoThumbCache')
+        art_path     = os.path.join(app_data, 'AlbumArtCache')
+        lyrics_db    = os.path.join(app_data, 'lyrics.db')
+        vthumb_path  = os.path.join(app_data, 'VideoThumbCache')
+        vgthumb_path = os.path.join(app_data, 'VideoGalleryThumbCache')
 
         wv2_bytes    = self._dir_size(wv2_path)    if os.path.isdir(wv2_path)  else 0
         art_bytes    = self._dir_size(art_path)    if os.path.isdir(art_path)  else 0
         lyrics_bytes = os.path.getsize(lyrics_db)  if os.path.isfile(lyrics_db) else 0
-        # Now backed by VideoThumbCache on disk (was an in-memory-only
-        # estimate before) — report the real folder size like the other
-        # persistent caches.
-        vthumb_bytes = self._dir_size(vthumb_path) if os.path.isdir(vthumb_path) else 0
+        # Now backed by VideoThumbCache + VideoGalleryThumbCache on disk
+        vthumb_bytes = (
+            (self._dir_size(vthumb_path)  if os.path.isdir(vthumb_path)  else 0) +
+            (self._dir_size(vgthumb_path) if os.path.isdir(vgthumb_path) else 0)
+        )
 
         return {
             'webview2': {
@@ -1510,6 +1662,12 @@ class MacanMediaAPI:
                 self._video_thumb_disk_cache.clear()
             except Exception as e:
                 errors.append(f"videothumb: {e}")
+            try:
+                with self._vg_thumb_mem_lock:
+                    self._vg_thumb_mem.clear()
+                self._vg_thumb_cache.clear()
+            except Exception as e:
+                errors.append(f"vgthumb: {e}")
 
         targets = ['webview2', 'albumart', 'lyrics', 'videothumb'] if target == 'all' else [target]
 
@@ -3087,6 +3245,409 @@ class MacanMediaAPI:
         except Exception as e:
             print(f"[PluginManager] pm_set_enabled error: {e}")
             return {'ok': False, 'error': str(e)}
+
+    # ─── VIDEO GALLERY ───────────────────────────────────────────────────────
+    # Organizes local video collections by user-added folders, independent of
+    # the playback playlist/queue. Folder scanning uses fast os.scandir only
+    # (zero cv2 calls during scan); 320×180 thumbnails are generated lazily
+    # on a bounded background thread pool (_GALLERY_THUMB_POOL) and pushed
+    # to JS via window.onVideoGalleryThumbReady so the UI never blocks.
+
+    _VG_EXTS = frozenset({
+        '.mp4', '.mkv', '.avi', '.webm', '.mov', '.wmv', '.m4v', '.flv', '.ts'
+    })
+
+    def _vg_load_config(self):
+        with self._settings_lock:
+            cfg = self.settings.get('video_gallery_config')
+            if not isinstance(cfg, dict):
+                cfg = self._kv_get('video_gallery_config', None)
+            if not isinstance(cfg, dict):
+                cfg = {}
+            cfg = {
+                'folders':   list(cfg.get('folders', [])),
+                'favorites': list(cfg.get('favorites', [])),
+                'recent':    list(cfg.get('recent', [])),
+                'recursive': bool(cfg.get('recursive', True)),
+            }
+            self.settings['video_gallery_config'] = cfg
+            return cfg
+
+    def _vg_save_config(self, cfg):
+        with self._settings_lock:
+            self.settings['video_gallery_config'] = cfg
+            self._kv_set('video_gallery_config', cfg)
+
+    def _vg_scan_folder_fast(self, folder_path, recursive=True):
+        """Fast os.scandir video-only scan (no cv2). Enriches cached width/height/duration
+        from VideoGalleryThumbCache SQLite without reading JPEG bytes."""
+        exts = self._VG_EXTS
+        splitext = os.path.splitext
+        folder_norm = os.path.normpath(folder_path)
+        folder_name = os.path.basename(folder_norm) or folder_norm
+        raw_items = []
+
+        if not os.path.isdir(folder_norm):
+            return []
+
+        def _walk(d):
+            files, subdirs = [], []
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        try:
+                            if e.is_dir(follow_symlinks=False):
+                                if recursive and not e.name.startswith('.'):
+                                    subdirs.append(e.path)
+                            elif splitext(e.name)[1].lower() in exts:
+                                st = e.stat(follow_symlinks=False)
+                                files.append((e.name, e.path, st.st_size, st.st_mtime))
+                        except OSError:
+                            continue
+            except OSError:
+                return
+            files.sort(key=lambda x: x[0].lower())
+            rel_dir = os.path.relpath(d, folder_norm)
+            if rel_dir == '.':
+                rel_dir = ''
+            for fname, fpath, fsize, fmtime in files:
+                stem, ext = splitext(fname)
+                raw_items.append({
+                    'path':        fpath,
+                    'name':        stem,
+                    'filename':    fname,
+                    'ext':         ext.lstrip('.').upper(),
+                    'folder':      folder_norm,
+                    'folder_name': folder_name,
+                    'rel_dir':     rel_dir,
+                    'size':        fsize,
+                    'size_str':    self._fmt_bytes(fsize),
+                    'mtime':       fmtime,
+                    'duration':    0,
+                    'duration_str': '',
+                    'width':       0,
+                    'height':      0,
+                    'resolution':  '',
+                })
+            subdirs.sort(key=lambda x: x.lower())
+            for sd in subdirs:
+                _walk(sd)
+
+        _walk(folder_norm)
+
+        # Fast batch lookup of previously cached width/height/duration from SQLite
+        if raw_items:
+            meta_map = self._vg_thumb_cache.get_meta_batch([it['path'] for it in raw_items])
+            for it in raw_items:
+                cached = meta_map.get(it['path'])
+                if cached and abs(cached['mtime'] - it['mtime']) <= 1 and cached['size'] == it['size']:
+                    w, h, dur = cached['width'], cached['height'], cached['duration']
+                    it['width']    = w
+                    it['height']   = h
+                    it['duration'] = dur
+                    if dur > 0:
+                        it['duration_str'] = self._format_duration(dur)
+                    if w > 0 and h > 0:
+                        it['resolution'] = self._vg_res_label(w, h)
+                elif it['ext'] in ('MP4', 'M4V', 'MOV'):
+                    # Cheap container header read for MP4/MOV duration when not yet cached
+                    try:
+                        mf = MP4(it['path'])
+                        if mf and mf.info and getattr(mf.info, 'length', 0):
+                            dur = int(mf.info.length)
+                            it['duration']     = dur
+                            it['duration_str'] = self._format_duration(dur)
+                    except Exception:
+                        pass
+
+        return raw_items
+
+    @staticmethod
+    def _vg_res_label(w, h):
+        if not w or not h:
+            return ''
+        short_side = min(w, h)
+        long_side  = max(w, h)
+        if long_side >= 3840 or short_side >= 2160:
+            return '4K'
+        if short_side >= 1440:
+            return '1440p'
+        if short_side >= 1080:
+            return '1080p'
+        if short_side >= 720:
+            return '720p'
+        if short_side >= 480:
+            return '480p'
+        return f'{w}×{h}'
+
+    def vg_scan_all(self):
+        """Scan all Video Gallery folders in parallel and return full gallery state."""
+        cfg = self._vg_load_config()
+        folders_cfg = cfg['folders']
+        recursive   = cfg['recursive']
+
+        folder_meta = []
+        all_videos  = []
+        seen_paths  = set()
+
+        def _scan_one(fp):
+            exists = os.path.isdir(fp)
+            vids = self._vg_scan_folder_fast(fp, recursive=recursive) if exists else []
+            return fp, exists, vids
+
+        if folders_cfg:
+            results = list(self._scan_pool.map(_scan_one, folders_cfg))
+            for fp, exists, vids in results:
+                norm_fp = os.path.normpath(fp)
+                total_sz = sum(v['size'] for v in vids)
+                folder_meta.append({
+                    'path':           norm_fp,
+                    'name':           os.path.basename(norm_fp) or norm_fp,
+                    'exists':         exists,
+                    'count':          len(vids),
+                    'total_size':     total_sz,
+                    'total_size_str': self._fmt_bytes(total_sz),
+                })
+                for v in vids:
+                    key = os.path.normcase(v['path'])
+                    if key not in seen_paths:
+                        seen_paths.add(key)
+                        all_videos.append(v)
+
+        return {
+            'folders':   folder_meta,
+            'videos':    all_videos,
+            'favorites': cfg['favorites'],
+            'recent':    cfg['recent'],
+            'recursive': recursive,
+        }
+
+    def vg_add_folder(self):
+        """Open native folder picker and register the folder in Video Gallery."""
+        result = self._folder_dialog()
+        if not result or len(result) == 0:
+            return {'ok': False, 'cancelled': True}
+        raw_path = result[0] if isinstance(result, (list, tuple)) else result
+        folder_norm = os.path.normpath(os.path.abspath(raw_path))
+        if not os.path.isdir(folder_norm):
+            return {'ok': False, 'error': 'Selected folder does not exist.'}
+
+        cfg = self._vg_load_config()
+        existing_norm = {os.path.normcase(os.path.normpath(f)) for f in cfg['folders']}
+        if os.path.normcase(folder_norm) in existing_norm:
+            return {'ok': True, 'already_exists': True, 'folder': folder_norm}
+
+        cfg['folders'].append(folder_norm)
+        self._vg_save_config(cfg)
+        return {'ok': True, 'already_exists': False, 'folder': folder_norm}
+
+    def vg_remove_folder(self, folder_path):
+        """Remove a folder from Video Gallery (does not delete files on disk)."""
+        target = os.path.normcase(os.path.normpath(folder_path))
+        cfg = self._vg_load_config()
+        cfg['folders'] = [f for f in cfg['folders'] if os.path.normcase(os.path.normpath(f)) != target]
+        self._vg_save_config(cfg)
+        return {'ok': True}
+
+    def vg_set_recursive(self, enabled):
+        """Toggle recursive subfolder scanning for Video Gallery."""
+        cfg = self._vg_load_config()
+        cfg['recursive'] = bool(enabled)
+        self._vg_save_config(cfg)
+        return {'ok': True, 'recursive': cfg['recursive']}
+
+    def vg_toggle_favorite(self, path):
+        """Toggle favorite status for a video path."""
+        norm_p = os.path.normpath(path)
+        key = os.path.normcase(norm_p)
+        cfg = self._vg_load_config()
+        favs = cfg['favorites']
+        idx = next((i for i, f in enumerate(favs) if os.path.normcase(os.path.normpath(f)) == key), -1)
+        if idx >= 0:
+            favs.pop(idx)
+            is_fav = False
+        else:
+            favs.insert(0, norm_p)
+            is_fav = True
+        cfg['favorites'] = favs
+        self._vg_save_config(cfg)
+        return {'ok': True, 'is_favorite': is_fav, 'favorites': favs}
+
+    def vg_record_watched(self, path):
+        """Record a video as recently watched (deduped, capped at 100)."""
+        import time as _time
+        norm_p = os.path.normpath(path)
+        key = os.path.normcase(norm_p)
+        cfg = self._vg_load_config()
+        recent = [r for r in cfg['recent']
+                  if isinstance(r, dict) and os.path.normcase(os.path.normpath(r.get('path', ''))) != key]
+        recent.insert(0, {'path': norm_p, 'ts': int(_time.time())})
+        cfg['recent'] = recent[:100]
+        self._vg_save_config(cfg)
+        return {'ok': True, 'recent': cfg['recent']}
+
+    def vg_clear_recent(self):
+        """Clear recently watched history in Video Gallery."""
+        cfg = self._vg_load_config()
+        cfg['recent'] = []
+        self._vg_save_config(cfg)
+        return {'ok': True}
+
+    def vg_reveal_in_explorer(self, path):
+        """Open OS file explorer and highlight the video file."""
+        try:
+            norm_p = os.path.normpath(path)
+            if not os.path.exists(norm_p):
+                return {'ok': False, 'error': 'File not found'}
+            if sys.platform == 'win32':
+                subprocess.Popen(['explorer', '/select,', norm_p])
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open', '-R', norm_p])
+            else:
+                subprocess.Popen(['xdg-open', os.path.dirname(norm_p)])
+            return {'ok': True}
+        except Exception as e:
+            return {'ok': False, 'error': str(e)}
+
+    def vg_cancel_pending_thumbs(self):
+        """Bump generation counter so stale queued thumbnail jobs skip decoding."""
+        self._vg_thumb_gen += 1
+        return True
+
+    def vg_get_thumbnail(self, path, force=False, seek_ratio=0.15):
+        """Non-blocking 320×180 thumbnail fetcher for Video Gallery cards.
+
+        - Memory LRU hit -> returns dict immediately.
+        - Disk cache hit -> loads into LRU & returns dict immediately.
+        - Cache miss (or force=True) -> enqueues onto _GALLERY_THUMB_POOL and
+          returns None immediately; result is pushed to JS via
+          window.onVideoGalleryThumbReady(path, dataUri, meta).
+        """
+        if not path:
+            return None
+
+        if force:
+            with self._vg_thumb_mem_lock:
+                self._vg_thumb_mem.pop(path, None)
+            self._vg_thumb_cache.invalidate(path)
+        else:
+            with self._vg_thumb_mem_lock:
+                hit = self._vg_thumb_mem.get(path)
+                if hit is not None:
+                    self._vg_thumb_mem.move_to_end(path)
+                    return hit
+            try:
+                disk_hit = self._vg_thumb_cache.get_cached(path)
+            except Exception:
+                disk_hit = None
+            if disk_hit:
+                w, h, dur = disk_hit['width'], disk_hit['height'], disk_hit['duration']
+                res = {
+                    'thumb':        disk_hit['thumb'],
+                    'width':        w,
+                    'height':       h,
+                    'duration':     dur,
+                    'duration_str': self._format_duration(dur) if dur > 0 else '',
+                    'resolution':   self._vg_res_label(w, h),
+                }
+                with self._vg_thumb_mem_lock:
+                    self._vg_thumb_mem[path] = res
+                    if len(self._vg_thumb_mem) > 300:
+                        self._vg_thumb_mem.popitem(last=False)
+                return res
+
+        if path in self._vg_thumb_pending:
+            return None
+
+        self._vg_thumb_pending.add(path)
+        gen = self._vg_thumb_gen
+        ratio = float(seek_ratio) if seek_ratio else 0.15
+
+        def _bg():
+            data_uri = None
+            w = h = dur = 0
+            try:
+                # Bail early if gallery was closed or switched folder while queued
+                if not force and gen != self._vg_thumb_gen:
+                    return
+                cap = image_engine.VideoCapture(path)
+                if cap.is_opened():
+                    total = cap.get(image_engine.CAP_PROP_FRAME_COUNT)
+                    fps   = cap.get(image_engine.CAP_PROP_FPS) or 24.0
+                    w     = int(cap.get(image_engine.CAP_PROP_FRAME_WIDTH) or 0)
+                    h     = int(cap.get(image_engine.CAP_PROP_FRAME_HEIGHT) or 0)
+                    if fps > 0 and total > 0:
+                        dur = int(total / fps)
+                    seek_frame = int(total * ratio) if total > 0 else int(fps)
+                    if total > 0:
+                        seek_frame = max(0, min(int(total) - 1, max(int(fps), seek_frame)))
+                    cap.set(image_engine.CAP_PROP_POS_FRAMES, seek_frame)
+                    ret, frame = cap.read()
+                    if not ret or frame is None:
+                        # Fallback to first frame
+                        cap.set(image_engine.CAP_PROP_POS_FRAMES, 0)
+                        ret, frame = cap.read()
+                    cap.release()
+
+                    if ret and frame is not None:
+                        fh, fw = frame.rows, frame.cols
+                        if not w: w = fw
+                        if not h: h = fh
+                        target_w, target_h = 320, 180
+                        scale = min(target_w / fw, target_h / fh)
+                        nw, nh = max(1, int(fw * scale)), max(1, int(fh * scale))
+                        frame = image_engine.resize(
+                            frame, (nw, nh), interpolation=image_engine.INTER_AREA
+                        )
+                        pad_x = target_w - nw
+                        pad_y = target_h - nh
+                        left, right = pad_x // 2, pad_x - pad_x // 2
+                        top, bottom = pad_y // 2, pad_y - pad_y // 2
+                        frame = image_engine.copy_make_border(
+                            frame, top, bottom, left, right,
+                            image_engine.BORDER_CONSTANT, (8, 8, 8, 0)
+                        )
+                        ok, buf = image_engine.imencode(
+                            '.jpg', frame, [image_engine.IMWRITE_JPEG_QUALITY, 75]
+                        )
+                        if ok:
+                            jpeg_bytes = bytes(buf)
+                            data_uri = 'data:image/jpeg;base64,' + base64.b64encode(jpeg_bytes).decode()
+                            self._vg_thumb_cache.save(path, jpeg_bytes, w, h, dur)
+                else:
+                    cap.release()
+            except Exception as e:
+                print(f'[VideoGalleryThumb] Error for {path}: {e}')
+            finally:
+                self._vg_thumb_pending.discard(path)
+                meta = {
+                    'width':        w,
+                    'height':       h,
+                    'duration':     dur,
+                    'duration_str': self._format_duration(dur) if dur > 0 else '',
+                    'resolution':   self._vg_res_label(w, h),
+                }
+                if data_uri:
+                    entry = {'thumb': data_uri, **meta}
+                    with self._vg_thumb_mem_lock:
+                        self._vg_thumb_mem[path] = entry
+                        if len(self._vg_thumb_mem) > 300:
+                            self._vg_thumb_mem.popitem(last=False)
+                if self._window:
+                    payload_path = json.dumps(path)
+                    payload_uri  = json.dumps(data_uri)
+                    payload_meta = json.dumps(meta)
+                    js = (
+                        f"window.onVideoGalleryThumbReady && "
+                        f"window.onVideoGalleryThumbReady({payload_path}, {payload_uri}, {payload_meta});"
+                    )
+                    try:
+                        self._window.evaluate_js(js)
+                    except Exception:
+                        pass
+
+        _GALLERY_THUMB_POOL.submit(_bg)
+        return None
 
     # ─── PRIVATE: DIALOG WRAPPERS ─────────────────────────────────────────────
 
