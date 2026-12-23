@@ -258,6 +258,16 @@
           </svg>
           <span class="pl-btn-label">PLAYLISTS</span>
         </button>
+        <button class="pl-tool-btn" id="btn-video-gallery" title="Video Gallery">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="3" width="20" height="14" rx="2"/>
+            <polygon points="10,7.5 15,10 10,12.5" fill="currentColor" stroke="none"/>
+            <line x1="2" y1="21" x2="22" y2="21"/>
+            <line x1="7" y1="17" x2="7" y2="21"/>
+            <line x1="17" y1="17" x2="17" y2="21"/>
+          </svg>
+          <span class="pl-btn-label">GALLERY</span>
+        </button>
         <button class="pl-tool-btn" id="btn-lyrics" title="Lyrics">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
@@ -394,6 +404,7 @@
               </svg>
               ADD FOLDER
             </button>
+            <button class="lp-cta-ghost" data-lp-action="video-gallery">VIDEO GALLERY</button>
             <button class="lp-cta-ghost" data-lp-action="radio">RADIO</button>
             <button class="lp-cta-ghost" data-lp-action="tv">TV ONLINE</button>
           </div>
@@ -552,6 +563,21 @@
         </div>
 
         <div class="lp-tools-grid">
+          <button class="lp-tool-card" data-lp-action="video-gallery">
+            <span class="lp-tool-icon">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="2" y="3" width="20" height="14" rx="2"/>
+                <polygon points="10,7.5 15,10 10,12.5" fill="currentColor" stroke="none"/>
+                <line x1="2" y1="21" x2="22" y2="21"/>
+              </svg>
+            </span>
+            <span class="lp-tool-info">
+              <span class="lp-tool-name">VIDEO GALLERY</span>
+              <span class="lp-tool-desc">Organize video folders with live thumbnails</span>
+            </span>
+            <span class="lp-tool-arrow">→</span>
+          </button>
+
           <button class="lp-tool-card" data-lp-action="playlists">
             <span class="lp-tool-icon">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1734,6 +1760,198 @@
   </div>
 </div>
 
+<!-- ═══════════ VIDEO GALLERY OVERLAY ═════════════════════════ -->
+<div id="video-gallery-overlay" aria-hidden="true">
+  <div class="vg-panel">
+
+    <!-- Top Header -->
+    <div class="vg-header">
+      <div class="vg-header-left">
+        <div class="vg-brand-icon">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="3" width="20" height="14" rx="2"/>
+            <polygon points="10,7.5 15,10 10,12.5" fill="currentColor" stroke="none"/>
+            <line x1="2" y1="21" x2="22" y2="21"/>
+          </svg>
+        </div>
+        <div class="vg-title-group">
+          <h2>VIDEO GALLERY</h2>
+          <div class="vg-meta-pills">
+            <span class="vg-badge" id="vg-total-count">0 VIDEOS</span>
+            <span class="vg-badge vg-badge-dim" id="vg-total-size">0 B</span>
+            <span class="vg-thumb-status" id="vg-thumb-status" style="display:none">
+              <span class="vg-spinner-dot"></span>
+              <span id="vg-thumb-status-text">THUMBNAILS...</span>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="vg-header-controls">
+        <div class="vg-search-wrap">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input type="text" id="vg-search-input" placeholder="SEARCH VIDEOS..." autocomplete="off"/>
+          <button id="vg-search-clear" class="vg-search-clear" title="Clear search" style="display:none">✕</button>
+        </div>
+
+        <select id="vg-filter-ext" class="vg-select" title="Filter by format">
+          <option value="ALL">ALL FORMATS</option>
+        </select>
+
+        <select id="vg-sort-select" class="vg-select" title="Sort videos">
+          <option value="name-asc">NAME A → Z</option>
+          <option value="name-desc">NAME Z → A</option>
+          <option value="date-desc">NEWEST FIRST</option>
+          <option value="date-asc">OLDEST FIRST</option>
+          <option value="size-desc">LARGEST SIZE</option>
+          <option value="size-asc">SMALLEST SIZE</option>
+          <option value="dur-desc">LONGEST</option>
+        </select>
+
+        <div class="vg-view-toggle" role="group" aria-label="View mode">
+          <button class="vg-view-btn active" data-vg-view="grid-md" title="Medium Grid">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/>
+              <rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>
+            </svg>
+          </button>
+          <button class="vg-view-btn" data-vg-view="grid-lg" title="Large Grid">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="7"/><rect x="3" y="13" width="18" height="7"/>
+            </svg>
+          </button>
+          <button class="vg-view-btn" data-vg-view="list" title="List View">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
+              <line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>
+            </svg>
+          </button>
+        </div>
+
+        <button class="vg-icon-btn" id="vg-refresh-btn" title="Rescan all folders">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+          </svg>
+        </button>
+
+        <button class="vg-close-btn" id="vg-close-btn" title="Close Video Gallery (ESC)">✕</button>
+      </div>
+    </div>
+
+    <!-- Body: Sidebar + Main Grid -->
+    <div class="vg-body">
+
+      <!-- Left Sidebar -->
+      <aside class="vg-sidebar">
+        <div class="vg-sb-section">
+          <div class="vg-sb-label">COLLECTIONS</div>
+          <button class="vg-nav-item active" data-vg-scope="all">
+            <span class="vg-nav-icon">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+              </svg>
+            </span>
+            <span class="vg-nav-text">ALL VIDEOS</span>
+            <span class="vg-nav-count" id="vg-cnt-all">0</span>
+          </button>
+          <button class="vg-nav-item" data-vg-scope="favorites">
+            <span class="vg-nav-icon">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26"/>
+              </svg>
+            </span>
+            <span class="vg-nav-text">FAVORITES</span>
+            <span class="vg-nav-count" id="vg-cnt-fav">0</span>
+          </button>
+          <button class="vg-nav-item" data-vg-scope="recent">
+            <span class="vg-nav-icon">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+              </svg>
+            </span>
+            <span class="vg-nav-text">RECENTLY WATCHED</span>
+            <span class="vg-nav-count" id="vg-cnt-recent">0</span>
+          </button>
+        </div>
+
+        <div class="vg-sb-section vg-sb-folders-wrap">
+          <div class="vg-sb-head-row">
+            <span class="vg-sb-label">FOLDERS</span>
+            <button class="vg-add-folder-sm" id="vg-add-folder-btn" title="Add video folder">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+              ADD
+            </button>
+          </div>
+          <div class="vg-folder-list" id="vg-folder-list"></div>
+          <div class="vg-folder-empty" id="vg-folder-empty" style="display:none">
+            No folders added yet.
+          </div>
+        </div>
+
+        <div class="vg-sb-footer">
+          <label class="vg-toggle-row" title="Scan videos inside subfolders as well">
+            <input type="checkbox" id="vg-recursive-toggle" checked/>
+            <span class="vg-toggle-slider"></span>
+            <span class="vg-toggle-label">INCLUDE SUBFOLDERS</span>
+          </label>
+        </div>
+      </aside>
+
+      <!-- Main Gallery Area -->
+      <main class="vg-main">
+        <div class="vg-subheader">
+          <div class="vg-sub-left">
+            <div class="vg-scope-title" id="vg-scope-title">ALL VIDEOS</div>
+            <div class="vg-scope-path" id="vg-scope-path">Organize your local video library by folder</div>
+          </div>
+          <div class="vg-sub-actions">
+            <button class="vg-action-btn" id="vg-clear-recent-btn" style="display:none" title="Clear recently watched history">
+              CLEAR HISTORY
+            </button>
+            <button class="vg-action-btn" id="vg-shuffle-play-btn" title="Shuffle and play all visible videos">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M16 3h5v5M4 20L21 3M16 21h5v-5M4 4l5 5"/>
+              </svg>
+              SHUFFLE
+            </button>
+            <button class="vg-action-btn vg-action-primary" id="vg-play-all-btn" title="Load visible videos to queue and play">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                <polygon points="5,3 19,12 5,21"/>
+              </svg>
+              PLAY ALL
+            </button>
+          </div>
+        </div>
+
+        <div class="vg-grid-scroll" id="vg-grid-scroll">
+          <div class="vg-grid vg-view-grid-md" id="vg-grid"></div>
+
+          <div class="vg-empty" id="vg-empty" style="display:none">
+            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="#E8FF00" stroke-width="1" opacity="0.25">
+              <rect x="2" y="3" width="20" height="14" rx="2"/>
+              <polygon points="10,7.5 15,10 10,12.5" fill="#E8FF00" opacity="0.25" stroke="none"/>
+              <line x1="2" y1="21" x2="22" y2="21"/>
+            </svg>
+            <p class="vg-empty-title" id="vg-empty-title">YOUR VIDEO GALLERY IS EMPTY</p>
+            <p class="vg-empty-sub" id="vg-empty-sub">Add one or more folders containing videos to organize your collection with thumbnails.</p>
+            <button class="vg-empty-cta" id="vg-empty-add-btn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+              </svg>
+              + ADD VIDEO FOLDER
+            </button>
+          </div>
+        </div>
+      </main>
+
+    </div>
+  </div>
+</div>
+
 <!-- ═══════════ SCRIPTS ═══════════════════════════════════ -->
 <!-- ─── Plugin Bridge Adapter ───────────────────────────
      Loads FIRST so MacanBridge is available to all modules.
@@ -1752,6 +1970,7 @@
 <script src="nav-menu.js"></script>
 <script src="queue.js"></script>
 <script src="script.js"></script>
+<script src="video-gallery.js"></script>
 <script src="landing.js"></script>
 <script src="macan_jokes.js"></script>
 <script src="macan_wrapped.js"></script>
