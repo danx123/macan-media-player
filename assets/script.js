@@ -5914,9 +5914,11 @@ function updatePlaylistMeta() {
 
 // ─── KEYBOARD SHORTCUTS ───────────────────────────────────────
 document.addEventListener('keydown', e => {
-  // Block all playback shortcuts when user is typing in any input or textarea
+  // Block all playback shortcuts when user is typing in any input or textarea,
+  // or while the Video Gallery overlay is open (Video Gallery handles its own ESC).
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (window.VideoGallery && VideoGallery.isOpen()) return;
 
   // ESC priority: 1) exit lyrics fullscreen  2) close lyrics  3) close video
   if (e.code === 'Escape') {
