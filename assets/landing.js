@@ -151,6 +151,7 @@
     'tv':             () => window.RTV?.openTv(),
     'equalizer':      () => document.getElementById('btn-equalizer')?.click(),
     'playlists':      () => document.getElementById('btn-playlist-manager')?.click(),
+    'video-gallery':  () => window.VideoGallery?.open(),
     'smart-playlist': () => window.SmartPlaylist?.open(),
     'lyrics':         () => document.getElementById('btn-lyrics')?.click(),
     'up-next':        () => document.getElementById('btn-up-next')?.click(),
